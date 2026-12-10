@@ -14,7 +14,7 @@ function createTournament(title, deadline, teams, formats) {
 }
 
 function submitLineup(tournament, fixture, teamId, selections) {
-  if (!fixture.teams.includes(teamId) || fixture.teams.every(id => fixture.lineups[id])) {
+  if (!teamId || !fixture.teams.includes(teamId) || fixture.teams.some(id => !id) || fixture.teams.every(id => fixture.lineups[id])) {
     throw Error('此場排陣已鎖定或你無權操作。');
   }
   const team = tournament.teams.find(team => team.id === teamId);
@@ -69,6 +69,9 @@ function confirmScore(point, sides, player, accepted) {
 }
 
 function fixtureResult(fixture) {
+  if (fixture.teams.some(id => !id)) {
+    return { wins: [0, 0], complete: false };
+  }
   if (fixture.forfeit && fixture.teams.includes(fixture.forfeit)) {
     const forfeitSide = fixture.teams.indexOf(fixture.forfeit);
     const wins = [0, 0];

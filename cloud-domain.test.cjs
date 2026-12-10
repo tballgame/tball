@@ -382,4 +382,21 @@ test('B1/B2/B3/B4: first-round schedule choice, blank stage switch/cancel, conti
   act({ action: 'score', pointId: '4-3', home: '3', away: '2' });
   const rows = view(state, owner).stages[0].rankings[0].rows;
   assert.deepEqual(rows.map(r => [r.name, r.matchPoints, r.rank]), [['甲隊', 3, 1], ['乙隊', 3, 2], ['丙隊', 2, 3]]);
+
+  // Pre-numbered TBD match before teams are decided, then assign teams while keeping matchNumber & point IDs
+  act({ action: 'createStage', name: '決賽', mode: 'manual', teams: ['t1', 't2', 't3'], singleMatch: true, stopOnMajority: true });
+  act({ action: 'addStageMatch', stage: 's2', homeSlot: '預賽第 1 名', awaySlot: '預賽第 2 名' });
+  const tbd = state.tournament.fixtures.at(-1);
+  assert.equal(tbd.matchNumber, 5);
+  assert.deepEqual(tbd.points.map(p => p.id), ['5-1', '5-2', '5-3']);
+  assert.deepEqual(view(state, owner).matchups.at(-1).teams, ['預賽第 1 名', '預賽第 2 名']);
+  act({ action: 'assignStageMatch', stage: 's2', fixture: tbd.id, home: 't1', away: 't2' });
+  assert.equal(tbd.matchNumber, 5);
+  assert.deepEqual(view(state, owner).matchups.at(-1).teams, ['甲隊', '乙隊']);
+  tbd.lineups = { t1: [['p1'], ['p2'], ['p1']], t2: [['p3'], ['p4'], ['p3']] };
+  act({ action: 'score', pointId: '5-1', home: '3', away: '0' });
+  act({ action: 'score', pointId: '5-2', home: '3', away: '1' });
+  assert.deepEqual(view(state, owner).matchups.at(-1).summary, { wins: [2, 0], complete: true });
+  assert.equal(view(state, owner).matchups.at(-1).points[2].skipped, true);
+  assert.throws(() => act({ action: 'score', pointId: '5-3', home: '3', away: '0' }), /已分出勝負/);
 });

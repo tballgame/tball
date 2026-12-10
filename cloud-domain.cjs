@@ -2,7 +2,7 @@ const registration = require('./registration.js');
 const { createTournament, submitLineup, pointSides, submitScore, validateScore, fixtureResult } = require('./model.js');
 const { stagesOf, stageFixtures, stageMode, stageScoringMode, limitsTeamToOneMatch, canRemoveFixture, canChangeFirstStage, assignMatchNumbers, stageRankings, roundRobinFixtures, validateGroups, medalPlan, updateStage, placements } = require('./stages.cjs');
 
-const stageActions = new Set(['createStage', 'createMedalStage', 'generateStage', 'addStageMatch', 'removeStageMatch', 'deleteStage', 'switchFirstStageMode']);
+const stageActions = new Set(['createStage', 'createMedalStage', 'generateStage', 'addStageMatch', 'assignStageMatch', 'removeStageMatch', 'deleteStage', 'switchFirstStageMode']);
 
 const organizerActions = new Set([
   'publish', 'close', 'captain', 'replaceCaptain', 'lock', 'seedPlayers', 'enrollMembers', 'reopen', 'addTeamMembers',
@@ -175,7 +175,7 @@ function mutate(state, actor, data, today) {
       index = typeof data.point === 'string' && /^[0-8]$/.test(data.point) ? Number(data.point) : -1;
     }
     const point = fixture?.points[index];
-    if (state.event?.phase !== 'locked' || !point || !fixture.teams.every(id => fixture.lineups[id])) {
+    if (state.event?.phase !== 'locked' || !point || fixture.teams.some(id => !id) || !fixture.teams.every(id => fixture.lineups[id])) {
       throw Error('雙方完成排點後才能登錄賽果。');
     }
     const sides = pointSides(fixture, index);
@@ -294,8 +294,10 @@ function mutate(state, actor, data, today) {
           state.tournament.fixtures = roundRobinFixtures(title, deadline, teams,
             registration.matchPoints(event.matchFormat ?? 'single-double-single'), groups, 's1');
         }
+        if (data.stopOnMajority) state.tournament.fixtures.forEach(fixture => { fixture.stopOnMajority = true; });
         assignMatchNumbers(state.tournament, state.tournament.fixtures);
-        state.tournament.stages = [{ id: 's1', name: '預賽', mode: 'roundRobin', scoringMode, groups }];
+        state.tournament.stages = [{ id: 's1', name: '預賽', mode: 'roundRobin', scoringMode, groups,
+          ...(data.stopOnMajority ? { stopOnMajority: true } : {}) }];
       }
       break;
     }
@@ -402,7 +404,7 @@ function view(state, actor) {
       return { ...stage, mode: stageMode(stage), scoringMode: stageScoringMode(state.tournament, stage), matchCount: fixtures.length,
         ...(actor.organizer && !state.archived && stage.id === 's1' && canChangeFirstStage(state.tournament)
           ? { canCancelOrSwitch: true } : {}),
-        ...(actor.organizer && limitsTeamToOneMatch(stage) ? { scheduledTeams: fixtures.flatMap(fixture => fixture.teams) } : {}),
+        ...(actor.organizer && limitsTeamToOneMatch(stage) ? { scheduledTeams: fixtures.flatMap(fixture => fixture.teams).filter(Boolean) } : {}),
         placements: placements(state.tournament, fixtures, true),
         rankings: stageRankings(state.tournament, stage) };
     });
@@ -411,30 +413,34 @@ function view(state, actor) {
     const latest = result.stages.at(-1);
     result.standings = latest.rankings.length === 1 ? latest.rankings[0].rows : [];
     const names = new Map(teams.map(team => [team.id, team.name]));
-    result.fixtures = state.tournament.fixtures.map(item => item.teams.map(id => names.get(id)));
+    result.fixtures = state.tournament.fixtures.map(item => item.teams.map((id, side) => (id ? names.get(id) : null) || item.slots?.[side] || '待定'));
     {
       const playerNames = new Map(players.map(player => [player.id, player.name +
         (Number.isInteger(player.grade) && player.grade > 0 ? '（' + player.grade + ' 級）' : '')]));
       result.matchups = state.tournament.fixtures.map(fixture => {
         const summary = fixtureResult(fixture);
+        const allAssigned = fixture.teams.every(Boolean);
         return {
         id: fixture.id,
         ...(Number.isInteger(fixture.matchNumber) ? { matchNumber: fixture.matchNumber } : {}),
         ...(fixture.forfeit ? { forfeit: fixture.forfeit } : {}),
         ...(fixture.stopOnMajority ? { stopOnMajority: true } : {}),
+        ...(fixture.slots ? { slots: fixture.slots } : {}),
+        ...(fixture.sourceMatches ? { sourceMatches: fixture.sourceMatches } : {}),
         stageId: fixture.stageId ?? 's1',
         canRemove: actor.organizer && !automaticStageIds.has(fixture.stageId ?? 's1') && canRemoveFixture(fixture),
+        canAssign: actor.organizer && !state.archived && !automaticStageIds.has(fixture.stageId ?? 's1') && canRemoveFixture(fixture),
         groupName: fixtureGroup(groupsByStage.get(fixture.stageId ?? 's1'), fixture),
         kind: fixture.kind,
         teamIds: fixture.teams,
-        teams: fixture.teams.map(id => names.get(id)),
-        submitted: fixture.teams.map(id => Boolean(fixture.lineups[id])),
+        teams: fixture.teams.map((id, side) => (id ? names.get(id) : null) || fixture.slots?.[side] || '待定'),
+        submitted: fixture.teams.map(id => Boolean(id && fixture.lineups[id])),
         summary,
         points: fixture.points.map((point, index) => {
-          const sides = pointSides(fixture, index);
-          const ready = fixture.teams.every(id => fixture.lineups[id]) &&
+          const sides = allAssigned ? pointSides(fixture, index) : [[], []];
+          const ready = allAssigned && fixture.teams.every(id => fixture.lineups[id]) &&
             sides.every(side => side.length === point.format);
-          const side = scoreSides(state.tournament, fixture, sides).findIndex(ids => ids.includes(player?.id));
+          const side = ready ? scoreSides(state.tournament, fixture, sides).findIndex(ids => ids.includes(player?.id)) : -1;
           const skipped = Boolean(fixture.stopOnMajority && summary.complete && !point.result);
           return {
             ...(point.id ? { id: point.id } : {}),

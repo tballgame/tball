@@ -150,6 +150,7 @@ function updateStage(tournament, data, formats) {
       mode: nextMode,
       groups: [tournament.teams.map(team => team.id)],
       ...(nextMode === 'manual' ? { singleMatch: data.singleMatch !== false } : {}),
+      ...(data.stopOnMajority ? { stopOnMajority: true } : {}),
       ...(nextMode === 'roundRobin' && scoringMode ? { scoringMode } : {})
     }];
     return;
@@ -172,7 +173,8 @@ function updateStage(tournament, data, formats) {
     if (!['roundRobin', 'manual'].includes(mode)) throw Error('請選擇有效的排賽方式。');
     const scoringMode = mode === 'roundRobin' && ['points', 'matchPoints'].includes(data.scoringMode) ? data.scoringMode : undefined;
     tournament.stages = [...stages, { id: 's' + next, name, mode, groups: [teamIds],
-      ...(mode === 'manual' ? { singleMatch: data.singleMatch !== false, ...(data.stopOnMajority ? { stopOnMajority: true } : {}) } : {}),
+      ...(mode === 'manual' ? { singleMatch: data.singleMatch !== false } : {}),
+      ...(data.stopOnMajority ? { stopOnMajority: true } : {}),
       ...(scoringMode ? { scoringMode } : {}) }];
     return;
   }
@@ -198,24 +200,78 @@ function updateStage(tournament, data, formats) {
     const groups = validateGroups(stage.groups.flat(), data.groups);
     const fixtures = assignMatchNumbers(tournament,
       roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, groups, stage.id));
+    if (stage.stopOnMajority) fixtures.forEach(fixture => { fixture.stopOnMajority = true; });
     stage.groups = groups;
     tournament.fixtures.push(...fixtures);
-  } else {
-    if (mode === 'roundRobin') throw Error('循環賽由系統配對，不能手動加入場次。');
-    const [home, away] = [data.home, data.away];
+  } else if (data.action === 'assignStageMatch') {
+    if (mode === 'roundRobin') throw Error('循環賽由系統配對，不能手動更改隊伍。');
+    const fixture = matches.find(item => item.id === data.fixture);
+    if (!fixture) throw Error('找不到此階段的對戰。');
+    if (!canRemoveFixture(fixture)) throw Error('已有排點、約賽、棄權或比分的場次不能更換隊伍。');
     const selected = stage.groups.flat();
-    if (home === away || !selected.includes(home) || !selected.includes(away)) throw Error('請選擇此階段內兩支不同隊伍。');
-    if (limitsTeamToOneMatch(stage) && matches.some(match => match.teams.includes(home) || match.teams.includes(away))) {
+    const home = data.home ? String(data.home) : null;
+    const away = data.away ? String(data.away) : null;
+    const assigned = [home, away].filter(Boolean);
+    if (assigned.some(id => !selected.includes(id)) || (home && away && home === away)) {
+      throw Error('請選擇此階段內兩支不同隊伍，或留空作為待定。');
+    }
+    const others = matches.filter(item => item !== fixture);
+    if (limitsTeamToOneMatch(stage) && assigned.some(id => others.some(match => match.teams.includes(id)))) {
       throw Error('其中一隊本輪已排定對戰。本輪每隊最多一場。');
     }
-    if (matches.some(match => match.teams.includes(home) && match.teams.includes(away))) throw Error('此階段已有這兩隊的對戰。');
-    const kind = data.kind ?? 'regular';
-    if (!['regular', 'final', 'third'].includes(kind) || (kind !== 'regular' && tournament.fixtures.some(match =>
-      match.kind === kind || (['final', 'third'].includes(match.kind) && match.teams.some(id => id === home || id === away))))) {
+    if (home && away && others.some(match => match.teams.includes(home) && match.teams.includes(away))) {
+      throw Error('此階段已有這兩隊的對戰。');
+    }
+    if (['final', 'third'].includes(fixture.kind) && assigned.some(id => tournament.fixtures.some(match =>
+      match !== fixture && ['final', 'third'].includes(match.kind) && match.teams.includes(id)))) {
       throw Error('請確認冠軍戰、季軍戰的隊伍與場次。');
     }
-    const fixture = assignMatchNumbers(tournament,
-      roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, [[home, away]], stage.id))[0];
+    fixture.teams = [home, away];
+    const homeSlot = typeof data.homeSlot === 'string' ? data.homeSlot.trim().slice(0, 30) : (fixture.slots?.[0] ?? '');
+    const awaySlot = typeof data.awaySlot === 'string' ? data.awaySlot.trim().slice(0, 30) : (fixture.slots?.[1] ?? '');
+    if (homeSlot || awaySlot) fixture.slots = [homeSlot, awaySlot];
+    else delete fixture.slots;
+  } else {
+    if (mode === 'roundRobin') throw Error('循環賽由系統配對，不能手動加入場次。');
+    const home = data.home ? String(data.home) : null;
+    const away = data.away ? String(data.away) : null;
+    const selected = stage.groups.flat();
+    const assigned = [home, away].filter(Boolean);
+    if (assigned.some(id => !selected.includes(id)) || (home && away && home === away)) {
+      throw Error('請選擇此階段內兩支不同隊伍，或留空作為待定場次。');
+    }
+    if (limitsTeamToOneMatch(stage) && assigned.some(id => matches.some(match => match.teams.includes(id)))) {
+      throw Error('其中一隊本輪已排定對戰。本輪每隊最多一場。');
+    }
+    if (home && away && matches.some(match => match.teams.includes(home) && match.teams.includes(away))) {
+      throw Error('此階段已有這兩隊的對戰。');
+    }
+    const kind = data.kind ?? 'regular';
+    if (!['regular', 'final', 'third'].includes(kind) || (kind !== 'regular' && tournament.fixtures.some(match =>
+      match.kind === kind || (['final', 'third'].includes(match.kind) && assigned.some(id => match.teams.includes(id)))))) {
+      throw Error('請確認冠軍戰、季軍戰的隊伍與場次。');
+    }
+    const homeSlot = typeof data.homeSlot === 'string' ? data.homeSlot.trim().slice(0, 30) : '';
+    const awaySlot = typeof data.awaySlot === 'string' ? data.awaySlot.trim().slice(0, 30) : '';
+    const sourceMatches = Array.isArray(data.sourceMatches)
+      ? data.sourceMatches.slice(0, 2).map(n => (Number.isInteger(Number(n)) && Number(n) > 0 ? Number(n) : null))
+      : null;
+    let fixture;
+    if (home && away) {
+      fixture = assignMatchNumbers(tournament,
+        roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, [[home, away]], stage.id))[0];
+    } else {
+      fixture = {
+        id: stage.id + '-tbd-' + (tournament.nextMatchNumber ?? (tournament.fixtures.length + 1)),
+        ...(stage.id === 's1' ? {} : { stageId: stage.id }),
+        teams: [home, away],
+        lineups: {},
+        points: formats.map(format => ({ format }))
+      };
+      assignMatchNumbers(tournament, [fixture]);
+    }
+    if (homeSlot || awaySlot) fixture.slots = [homeSlot || '待定', awaySlot || '待定'];
+    if (sourceMatches && sourceMatches.some(Boolean)) fixture.sourceMatches = sourceMatches;
     if (stage.stopOnMajority) fixture.stopOnMajority = true;
     if (kind !== 'regular') fixture.kind = kind;
     tournament.fixtures.push(fixture);

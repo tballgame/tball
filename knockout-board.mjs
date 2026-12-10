@@ -9,11 +9,11 @@ function winner(match) {
 function makeRounds(stages, matches) {
   return stages.map((stage, index) => {
     const fixtures = matches.filter(match => match.stageId === stage.id);
-    const scheduled = new Set(fixtures.flatMap(match => match.teamIds));
+    const scheduled = new Set(fixtures.flatMap(match => match.teamIds).filter(Boolean));
     const nextScheduled = new Set(matches.filter(match => match.stageId === stages[index + 1]?.id &&
-      match.kind !== 'third').flatMap(match => match.teamIds));
+      match.kind !== 'third').flatMap(match => match.teamIds).filter(Boolean));
     const cards = fixtures.filter(match => match.kind !== 'third').map(match => ({
-      match, teamIds: match.teamIds, advances: winner(match)
+      match, teamIds: match.teamIds.filter(Boolean), advances: winner(match)
     }));
     const allFinished = fixtures.length > 0 && fixtures.every(match => match.summary.complete);
     const teams = new Map(stage.rankings.flatMap(group => group.rows.map(team => [team.id, team.name])));
@@ -55,8 +55,12 @@ function connectRounds(rounds) {
     const current = rounds[index];
     const next = rounds[index + 1];
     const teams = new Map(current.cards.filter(card => card.advances).map(card => [card.advances, card]));
+    const byMatchNumber = new Map(current.cards.filter(card => Number.isInteger(card.match?.matchNumber))
+      .map(card => [card.match.matchNumber, card]));
     next.cards.forEach(card => {
-      card.sources = card.teamIds.map(id => teams.get(id)).filter(Boolean);
+      const fromTeams = card.teamIds.map(id => teams.get(id)).filter(Boolean);
+      const fromMatches = (card.match?.sourceMatches ?? []).map(num => byMatchNumber.get(num)).filter(Boolean);
+      card.sources = Array.from(new Set([...fromTeams, ...fromMatches]));
     });
     // Place the first round in the order its winners and seeds feed the next round.
     if (index === 0) {
@@ -72,15 +76,16 @@ export function knockoutBoard(view, esc) {
 
   function matchCard(match, label = '') {
     const winningTeam = winner(match);
+    const allAssigned = match.teamIds.every(Boolean);
     const matchNo = Number.isInteger(match.matchNumber) ? '第 ' + match.matchNumber + ' 場' : '';
-    const status = match.forfeit ? '棄權裁定' : match.summary.complete ? '' : match.points.some(point => point.result?.status === 'disputed') ?
+    const status = !allAssigned ? '待掛勾隊伍' : match.forfeit ? '棄權裁定' : match.summary.complete ? '' : match.points.some(point => point.result?.status === 'disputed') ?
       '待裁定' : match.submitted.every(Boolean) ? '比賽中' : '待排點';
     const header = [matchNo, label, status].filter(Boolean).join(' · ');
     return '<div class="bracket-match' + (match.kind === 'final' ? ' bracket-final' : '') + '">' +
       (header ? '<small>' + esc(header) + '</small>' : '') +
       match.teams.map((name, side) => '<div class="bracket-team' +
-        (match.teamIds[side] === winningTeam ? ' bracket-winner' : '') + '"><span>' + esc(name) +
-        '</span><strong>' + (match.submitted.every(Boolean) || match.summary.complete ? match.summary.wins[side] : '–') +
+        (match.teamIds[side] && match.teamIds[side] === winningTeam ? ' bracket-winner' : '') + '"><span>' + esc(name) +
+        '</span><strong>' + (allAssigned && (match.submitted.every(Boolean) || match.summary.complete) ? match.summary.wins[side] : '–') +
         '</strong></div>').join('') + '</div>';
   }
 
