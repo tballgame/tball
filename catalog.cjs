@@ -1,11 +1,11 @@
 const domain = require('./cloud-domain.cjs');
+const { fixtureResult } = require('./model.js');
 const { stagesOf, stageRankings, stageFixtures, medalPlan, placements } = require('./stages.cjs');
 const { findPlayerTeam } = require('./registration.js');
 
 function completed(tournament) {
   return Boolean(tournament?.fixtures.length && stagesOf(tournament).every(stage => stageFixtures(tournament, stage).length) &&
-    tournament.fixtures.every(fixture =>
-    fixture.points.every(point => point.result?.status === 'confirmed')));
+    tournament.fixtures.every(fixture => fixtureResult(fixture).complete));
 }
 
 function migrateCatalog(state) {
@@ -120,6 +120,7 @@ function changeCatalog(state, actor, data, today) {
     const updated = domain.mutate({ ...entry, members: state.members }, actor, data, today);
     entry.event = updated.event;
     if (updated.tournament) entry.tournament = updated.tournament;
+    else delete entry.tournament;
   }
   return entry.id;
 }
@@ -156,10 +157,10 @@ function catalogView(state, actor, id) {
       ...(captain ? { captain } : {}),
       playerCount: entry.event.players.length, teamCount: entry.event.teams.length,
       fixtureCount: fixtures.length,
-      finishedCount: fixtures.filter(match => match.points.every(point => point.result?.status === 'confirmed')).length,
+      finishedCount: fixtures.filter(match => fixtureResult(match).complete).length,
       disputed: fixtures.some(match => match.points.some(point => point.result?.status === 'disputed')),
       leaders: champion ? [champion.name] : rankings.flatMap(({ name, rows }) =>
-        rows.filter(team => team.won === rows[0].won && team.points === rows[0].points)
+        rows.filter(team => team.rank != null ? team.rank === 1 : (team.won === rows[0].won && team.points === rows[0].points))
           .map(team => name ? name + ' ' + team.name : team.name))
     };
   });

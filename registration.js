@@ -10,14 +10,21 @@ function matchPoints(format) {
   return Object.hasOwn(matchFormats, format) ? matchFormats[format] : null;
 }
 
-function createRegistration(title, signupDeadline, deadline, teamSize, matchFormat = 'single-double-single') {
+function createRegistration(title, signupDeadline, deadline, teamSize, matchFormat = 'single-double-single', options = {}) {
   const points = matchPoints(matchFormat);
   if (!points) throw Error('請選擇有效的對戰項目。');
   if (!title.trim() || !signupDeadline || (deadline && signupDeadline > deadline) ||
       !Number.isInteger(teamSize) || teamSize < Math.max(...points)) {
     throw Error('請填寫賽名、報名截止日，以及足以安排單打或雙打的每隊最低人數。');
   }
-  return { title, signupDeadline, deadline, teamSize, matchFormat, phase: 'signup', players: [], teams: [] };
+  const event = { title, signupDeadline, deadline, teamSize, matchFormat, phase: 'signup', players: [], teams: [] };
+  if (options.preferredSchedule && ['roundRobin', 'manual'].includes(options.preferredSchedule)) {
+    event.preferredSchedule = options.preferredSchedule;
+  }
+  if (options.scoringMode && ['points', 'matchPoints'].includes(options.scoringMode)) {
+    event.scoringMode = options.scoringMode;
+  }
+  return event;
 }
 
 function registerPlayer(event, name, today, { allowDuplicateName = false } = {}) {

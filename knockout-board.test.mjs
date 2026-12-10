@@ -3,6 +3,7 @@ import test from 'node:test';
 import catalog from './catalog.cjs';
 import demo from './seeded-demo.cjs';
 import invitational from './invitational-demo.cjs';
+import tainanInvitational from './tainan-invitational-demo.cjs';
 import stages from './stages.cjs';
 import { knockoutBoard, knockoutGroups } from './knockout-board.mjs';
 
@@ -154,4 +155,25 @@ test('seeded demo stops after the two first-round matches and preserves its stat
   assert.ok(final.matchups.every(match => match.summary.complete));
   assert.deepEqual(final.placements.map(({ name, rank }) => [name, rank]),
     [['E 隊', 1], ['C 隊', 2], ['B 隊', 3], ['F 隊', 4]]);
+});
+
+test('2026 Tainan Fucheng Invitational full simulation uses matchPoints, continuous match numbers, and 13-team bracket', () => {
+  const state = { members: [], events: [], nextEventNumber: 1 };
+  const simToday = '2026-12-13';
+  const id = tainanInvitational.createTainanInvitationalDemo(state, owner, simToday);
+  assert.equal(tainanInvitational.createTainanInvitationalDemo(state, owner, simToday), id);
+  const view = catalog.catalogView(state, visitor, id);
+  assert.equal(view.stages.length, 6);
+  assert.equal(view.matchups.length, 34);
+  assert.deepEqual(view.matchups.map(m => m.matchNumber), Array.from({ length: 34 }, (_, i) => i + 1));
+  assert.equal(view.matchups[9].points[0].id, '10-1');
+  assert.equal(view.matchups[33].points[4].id, '34-5');
+  assert.equal(view.stages[0].rankings[0].scoringMode, 'matchPoints');
+  assert.deepEqual(view.stages[0].rankings[0].rows.map(r => [r.name, r.matchPoints, r.rank]), [
+    ['南瀛', 7, 1], ['府城桌協紅', 7, 2], ['光武桌協', 6, 3], ['麻豆桌協', 6, 4], ['捨我其誰', 4, 5]
+  ]);
+  assert.deepEqual(view.placements.map(({ name, rank }) => [name, rank]), [['南瀛', 1], ['復華桌協', 2]]);
+  const boardHtml = knockoutBoard(view, String);
+  assert.match(boardHtml, /第 34 場.*冠軍賽/);
+  assert.match(boardHtml, /冠軍 <strong>南瀛<\/strong>/);
 });

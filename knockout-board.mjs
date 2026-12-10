@@ -72,10 +72,12 @@ export function knockoutBoard(view, esc) {
 
   function matchCard(match, label = '') {
     const winningTeam = winner(match);
-    const status = match.summary.complete ? '' : match.points.some(point => point.result?.status === 'disputed') ?
+    const matchNo = Number.isInteger(match.matchNumber) ? '第 ' + match.matchNumber + ' 場' : '';
+    const status = match.forfeit ? '棄權裁定' : match.summary.complete ? '' : match.points.some(point => point.result?.status === 'disputed') ?
       '待裁定' : match.submitted.every(Boolean) ? '比賽中' : '待排點';
+    const header = [matchNo, label, status].filter(Boolean).join(' · ');
     return '<div class="bracket-match' + (match.kind === 'final' ? ' bracket-final' : '') + '">' +
-      (label || status ? '<small>' + esc([label, status].filter(Boolean).join(' · ')) + '</small>' : '') +
+      (header ? '<small>' + esc(header) + '</small>' : '') +
       match.teams.map((name, side) => '<div class="bracket-team' +
         (match.teamIds[side] === winningTeam ? ' bracket-winner' : '') + '"><span>' + esc(name) +
         '</span><strong>' + (match.submitted.every(Boolean) || match.summary.complete ? match.summary.wins[side] : '–') +

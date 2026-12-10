@@ -60,7 +60,7 @@ function createInvitationalDemo(state, actor, today) {
 }
 
 function playInvitationalStages(entry, act, strengthOrder) {
-  act('lock');
+  act('lock', { schedule: 'roundRobin' });
   entry.tournament.stages[0].name = '六隊單循環';
 
   // These strengths generate sample scores only, with a unique ranking for each group.

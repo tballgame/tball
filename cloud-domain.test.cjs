@@ -230,6 +230,9 @@ test('cloud permissions and identity derive from the authenticated account', () 
   assert.equal(view(state, owner).fixturePreview, undefined);
   act(captain, { action: 'completeTeam' });
   act(otherCaptain, { action: 'completeTeam' });
+  assert.equal(view(state, owner).fixturePreview, undefined);
+  assert.equal(view(state, captain).fixturePreview, undefined);
+  act(owner, { action: 'setSchedule', schedule: 'roundRobin' });
   const preview = view(state, owner).fixturePreview;
   assert.deepEqual(preview, [['A', 'B']]);
   assert.deepEqual(view(state, captain).fixturePreview, preview);
@@ -240,7 +243,7 @@ test('cloud permissions and identity derive from the authenticated account', () 
   assert.throws(() => act(owner, { action: 'lock' }));
   act(owner, { action: 'close' });
   assert.deepEqual(view(state, owner).fixturePreview, preview);
-  act(owner, { action: 'lock' });
+  act(owner, { action: 'lock', schedule: 'roundRobin' });
   assert.equal(view(state, captain).eligible, undefined);
   assert.equal(view(state, owner).fixturePreview, undefined);
   assert.deepEqual(view(state, member).fixtures, preview);
@@ -311,4 +314,72 @@ test('cloud permissions and identity derive from the authenticated account', () 
   assert.deepEqual(view(state, owner).standings.map(({ name, won, points }) => [name, won, points]),
     [['A', 1, 3], ['B', 0, 2]]);
   assert.throws(() => act(member, { action: 'leave' }));
+});
+
+test('B1/B2/B3/B4: first-round schedule choice, blank stage switch/cancel, continuous numbering, and match-points scoring', () => {
+  const owner = { uid: 'owner', organizer: true };
+  const today = '2026-12-10';
+  const state = mutate(null, owner, {
+    action: 'publish', title: '新制測試賽', signupDeadline: today, teamSize: 2, matchFormat: '111'
+  }, today);
+  const act = data => mutate(state, owner, data, today);
+  for (let i = 1; i <= 6; i++) {
+    state.members.push({ id: 'm' + i, name: '會員' + i });
+  }
+  act({ action: 'enrollMembers', members: ['m1', 'm2', 'm3', 'm4', 'm5', 'm6'] });
+  act({ action: 'captain', player: 'p1', name: '甲隊' });
+  act({ action: 'captain', player: 'p3', name: '乙隊' });
+  act({ action: 'captain', player: 'p5', name: '丙隊' });
+  act({ action: 'addTeamMembers', assignments: [
+    { teamId: 't1', players: ['p2'] },
+    { teamId: 't2', players: ['p4'] },
+    { teamId: 't3', players: ['p6'] }
+  ] });
+  act({ action: 'close' });
+
+  // B1: no preview and cannot lock before choosing schedule
+  assert.equal(view(state, owner).fixturePreview, undefined);
+  assert.throws(() => act({ action: 'lock' }), /首輪賽制/);
+
+  // B2: lock as manual (blank first stage), switch to roundRobin, switch back, cancel to grouping
+  act({ action: 'lock', schedule: 'manual', singleMatch: true });
+  assert.equal(view(state, owner).stages[0].canCancelOrSwitch, true);
+  act({ action: 'switchFirstStageMode', mode: 'roundRobin', scoringMode: 'matchPoints' });
+  assert.equal(view(state, owner).stages[0].mode, 'roundRobin');
+  assert.equal(view(state, owner).stages[0].scoringMode, 'matchPoints');
+  act({ action: 'switchFirstStageMode', mode: 'manual', singleMatch: true });
+  assert.equal(view(state, owner).stages[0].mode, 'manual');
+  act({ action: 'cancelFirstStage' });
+  assert.equal(state.event.phase, 'grouping');
+  assert.equal(state.tournament, undefined);
+
+  // B3: continuous numbering across stages & deleted match numbers are never reused
+  act({ action: 'lock', schedule: 'manual', singleMatch: false, scoringMode: 'matchPoints' });
+  act({ action: 'addStageMatch', stage: 's1', home: 't1', away: 't2' });
+  act({ action: 'addStageMatch', stage: 's1', home: 't2', away: 't3' });
+  assert.deepEqual(state.tournament.fixtures.map(f => f.matchNumber), [1, 2]);
+  assert.deepEqual(state.tournament.fixtures[0].points.map(p => p.id), ['1-1', '1-2', '1-3']);
+  assert.equal(view(state, owner).stages[0].canCancelOrSwitch, undefined);
+  assert.throws(() => act({ action: 'cancelFirstStage' }));
+  act({ action: 'removeStageMatch', stage: 's1', fixture: 't2-t3' });
+  act({ action: 'addStageMatch', stage: 's1', home: 't2', away: 't3' });
+  assert.deepEqual(state.tournament.fixtures.map(f => f.matchNumber), [1, 3]);
+  assert.deepEqual(state.tournament.fixtures[1].points.map(p => p.id), ['3-1', '3-2', '3-3']);
+
+  // B4: matchPoints scoring (win=2, loss=1, forfeit=0) + head-to-head tiebreaker + quick pointId score
+  act({ action: 'addStageMatch', stage: 's1', home: 't1', away: 't3' });
+  const [m1, m3, m4] = state.tournament.fixtures;
+  m1.lineups = { t1: [['p1'], ['p2'], ['p1']], t2: [['p3'], ['p4'], ['p3']] };
+  act({ action: 'score', pointId: '1-1', home: '3', away: '1' });
+  act({ action: 'score', pointId: '1-2', home: '3', away: '2' });
+  act({ action: 'score', pointId: '1-3', home: '1', away: '3' });
+  // t1 beat t2 (t1: 2pts, t2: 1pt). Now t2 beats t3 by forfeit (t2: 3pts, t3: 0pts).
+  act({ action: 'forfeitMatch', fixture: m3.id, team: 't3' });
+  // t3 beats t1 normally (t3: 2pts, t1: 3pts) -> t1 and t2 tied at 3 matchPoints; t1 beat t2 directly -> t1 ranks #1!
+  m4.lineups = { t1: [['p1'], ['p2'], ['p1']], t3: [['p5'], ['p6'], ['p5']] };
+  act({ action: 'score', pointId: '4-1', home: '1', away: '3' });
+  act({ action: 'score', pointId: '4-2', home: '1', away: '3' });
+  act({ action: 'score', pointId: '4-3', home: '3', away: '2' });
+  const rows = view(state, owner).stages[0].rankings[0].rows;
+  assert.deepEqual(rows.map(r => [r.name, r.matchPoints, r.rank]), [['甲隊', 3, 1], ['乙隊', 3, 2], ['丙隊', 2, 3]]);
 });

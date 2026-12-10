@@ -18,8 +18,32 @@ function limitsTeamToOneMatch(stage) {
 }
 
 function canRemoveFixture(fixture) {
-  return !Object.keys(fixture.lineups ?? {}).length &&
+  return !fixture.forfeit && !Object.keys(fixture.lineups ?? {}).length &&
     fixture.points.every(point => !point.result && !point.appointment);
+}
+
+function canChangeFirstStage(tournament) {
+  if (!tournament) return false;
+  const stages = stagesOf(tournament);
+  if (stages.length !== 1 || stages[0].id !== 's1') return false;
+  return stageFixtures(tournament, stages[0]).length === 0;
+}
+
+function assignMatchNumbers(tournament, fixtures) {
+  if (!Number.isInteger(tournament?.nextMatchNumber)) return fixtures;
+  for (const fixture of fixtures) {
+    if (!Number.isInteger(fixture.matchNumber)) {
+      fixture.matchNumber = tournament.nextMatchNumber++;
+    }
+    fixture.points.forEach((point, index) => {
+      point.id = fixture.matchNumber + '-' + (index + 1);
+    });
+  }
+  return fixtures;
+}
+
+function stageScoringMode(tournament, stage) {
+  return stage?.scoringMode ?? tournament?.scoringMode ?? 'points';
 }
 
 function validateGroups(teamIds, groups) {
@@ -43,6 +67,7 @@ function roundRobinFixtures(title, deadline, teams, formats, groups, stageId) {
 
 function stageRankings(tournament, stage) {
   const fixtures = stageFixtures(tournament, stage).filter(fixture => !['final', 'third'].includes(fixture.kind));
+  const scoringMode = stageScoringMode(tournament, stage);
   const groupNames = index => String.fromCharCode(65 + index) + ' 組';
   const scopes = stage.groups.map((teamIds, index) => ({
     name: stage.groups.length > 1 ? groupNames(index) : '', teamIds
@@ -54,7 +79,8 @@ function stageRankings(tournament, stage) {
   return scopes.map(({ name, teamIds }) => {
     const matches = fixtures.filter(fixture => fixture.teams.every(id => teamIds.includes(id)));
     return {
-      name, teamIds, rows: standings({ teams: tournament.teams.filter(team => teamIds.includes(team.id)), fixtures: matches }),
+      name, teamIds, scoringMode,
+      rows: standings({ teams: tournament.teams.filter(team => teamIds.includes(team.id)), fixtures: matches }, { scoringMode }),
       total: matches.length, finished: matches.filter(match => fixtureResult(match).complete).length
     };
   });
@@ -69,7 +95,7 @@ function qualifiers(tournament, source, count) {
   return groups.flatMap(group => {
     const last = group.rows[count - 1];
     const next = group.rows[count];
-    if (next && last.won === next.won && last.points === next.points) {
+    if (next && (last.rank != null ? last.rank === next.rank : last.won === next.won && last.points === next.points)) {
       throw Error('晉級線上有並列，請依大會的同分規則手動選隊。');
     }
     return group.rows.slice(0, count).map(team => team.id);
@@ -108,6 +134,24 @@ function updateStage(tournament, data, formats) {
     }
     tournament.stages = draft.stages;
     tournament.fixtures = draft.fixtures;
+    if (Number.isInteger(draft.nextMatchNumber)) tournament.nextMatchNumber = draft.nextMatchNumber;
+    return;
+  }
+  if (data.action === 'switchFirstStageMode') {
+    if (!canChangeFirstStage(tournament)) {
+      throw Error('首輪已有對戰或後續階段，無法更換首輪賽制。');
+    }
+    const nextMode = data.mode;
+    if (!['roundRobin', 'manual'].includes(nextMode)) throw Error('請選擇有效的排賽方式。');
+    const scoringMode = ['points', 'matchPoints'].includes(data.scoringMode) ? data.scoringMode : undefined;
+    tournament.stages = [{
+      id: 's1',
+      name: nextMode === 'manual' ? '首輪' : '預賽',
+      mode: nextMode,
+      groups: [tournament.teams.map(team => team.id)],
+      ...(nextMode === 'manual' ? { singleMatch: data.singleMatch !== false } : {}),
+      ...(nextMode === 'roundRobin' && scoringMode ? { scoringMode } : {})
+    }];
     return;
   }
   if (data.action === 'createStage') {
@@ -126,8 +170,10 @@ function updateStage(tournament, data, formats) {
     const next = Math.max(...stages.map(stage => Number(stage.id.slice(1)))) + 1;
     const mode = data.mode;
     if (!['roundRobin', 'manual'].includes(mode)) throw Error('請選擇有效的排賽方式。');
+    const scoringMode = mode === 'roundRobin' && ['points', 'matchPoints'].includes(data.scoringMode) ? data.scoringMode : undefined;
     tournament.stages = [...stages, { id: 's' + next, name, mode, groups: [teamIds],
-      ...(mode === 'manual' ? { singleMatch: data.singleMatch !== false } : {}) }];
+      ...(mode === 'manual' ? { singleMatch: data.singleMatch !== false } : {}),
+      ...(scoringMode ? { scoringMode } : {}) }];
     return;
   }
   const stage = stages.find(item => item.id === data.stage);
@@ -150,7 +196,8 @@ function updateStage(tournament, data, formats) {
     if (['manual', 'knockout'].includes(mode)) throw Error('大會排定請逐場配對。');
     if (matches.length) throw Error('此階段已有對戰。');
     const groups = validateGroups(stage.groups.flat(), data.groups);
-    const fixtures = roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, groups, stage.id);
+    const fixtures = assignMatchNumbers(tournament,
+      roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, groups, stage.id));
     stage.groups = groups;
     tournament.fixtures.push(...fixtures);
   } else {
@@ -167,7 +214,8 @@ function updateStage(tournament, data, formats) {
       match.kind === kind || (['final', 'third'].includes(match.kind) && match.teams.some(id => id === home || id === away))))) {
       throw Error('請確認冠軍戰、季軍戰的隊伍與場次。');
     }
-    const fixture = roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, [[home, away]], stage.id)[0];
+    const fixture = assignMatchNumbers(tournament,
+      roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, [[home, away]], stage.id))[0];
     if (kind !== 'regular') fixture.kind = kind;
     tournament.fixtures.push(fixture);
   }
@@ -185,4 +233,4 @@ function placements(tournament, fixtures = tournament.fixtures, includePending =
   }).sort((a, b) => a.rank - b.rank);
 }
 
-module.exports = { stagesOf, stageFixtures, stageMode, limitsTeamToOneMatch, canRemoveFixture, validateGroups, roundRobinFixtures, stageRankings, medalPlan, updateStage, placements };
+module.exports = { stagesOf, stageFixtures, stageMode, stageScoringMode, limitsTeamToOneMatch, canRemoveFixture, canChangeFirstStage, assignMatchNumbers, validateGroups, roundRobinFixtures, stageRankings, medalPlan, updateStage, placements };

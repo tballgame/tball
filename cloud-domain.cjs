@@ -1,12 +1,12 @@
 const registration = require('./registration.js');
 const { createTournament, submitLineup, pointSides, submitScore, validateScore, fixtureResult } = require('./model.js');
-const { stagesOf, stageFixtures, stageMode, limitsTeamToOneMatch, canRemoveFixture, stageRankings, roundRobinFixtures, validateGroups, medalPlan, updateStage, placements } = require('./stages.cjs');
+const { stagesOf, stageFixtures, stageMode, stageScoringMode, limitsTeamToOneMatch, canRemoveFixture, canChangeFirstStage, assignMatchNumbers, stageRankings, roundRobinFixtures, validateGroups, medalPlan, updateStage, placements } = require('./stages.cjs');
 
-const stageActions = new Set(['createStage', 'createMedalStage', 'generateStage', 'addStageMatch', 'removeStageMatch', 'deleteStage']);
+const stageActions = new Set(['createStage', 'createMedalStage', 'generateStage', 'addStageMatch', 'removeStageMatch', 'deleteStage', 'switchFirstStageMode']);
 
 const organizerActions = new Set([
   'publish', 'close', 'captain', 'replaceCaptain', 'lock', 'seedPlayers', 'enrollMembers', 'reopen', 'addTeamMembers',
-  'saveGroups', ...stageActions
+  'saveGroups', 'setSchedule', 'cancelFirstStage', 'forfeitMatch', ...stageActions
 ]);
 
 function scoreSides(tournament, fixture, sides) {
@@ -99,8 +99,12 @@ function mutate(state, actor, data, today) {
     if (!signupDeadline || signupDeadline < today || teamSize > 18) {
       throw Error('報名期限須在今天或之後，每隊最低人數最多可設 18 人。');
     }
+    const preferredSchedule = data.preferredSchedule && ['roundRobin', 'manual'].includes(data.preferredSchedule)
+      ? data.preferredSchedule : undefined;
+    const scoringMode = data.scoringMode && ['points', 'matchPoints'].includes(data.scoringMode)
+      ? data.scoringMode : 'points';
     state.event = registration.createRegistration(text(data.title, 80), signupDeadline,
-      date(data.deadline), teamSize, format);
+      date(data.deadline), teamSize, format, { preferredSchedule, scoringMode });
     return state;
   }
   if (data.action === 'lineup') {
@@ -121,14 +125,55 @@ function mutate(state, actor, data, today) {
     submitLineup(tournament, fixture, team.id, selections);
     return state;
   }
+  if (data.action === 'cancelFirstStage') {
+    if (!state.tournament || state.event?.phase !== 'locked') throw Error('目前沒有可取消的首輪階段。');
+    if (!canChangeFirstStage(state.tournament)) {
+      throw Error('首輪已有對戰、排點、比分或後續階段，無法取消空白首輪。');
+    }
+    delete state.tournament;
+    state.event.phase = 'grouping';
+    return state;
+  }
   if (stageActions.has(data.action)) {
     if (!state.tournament || state.event?.phase !== 'locked') throw Error('請先鎖定隊伍並產生預賽。');
     updateStage(state.tournament, data, registration.matchPoints(state.event.matchFormat ?? 'single-double-single'));
+    if (data.action === 'switchFirstStageMode') {
+      state.event.preferredSchedule = state.tournament.stages[0].mode;
+      if (data.mode === 'roundRobin' && ['points', 'matchPoints'].includes(data.scoringMode)) {
+        state.event.scoringMode = data.scoringMode;
+        state.tournament.scoringMode = data.scoringMode;
+      }
+    }
+    return state;
+  }
+  if (data.action === 'forfeitMatch') {
+    if (!state.tournament || state.event?.phase !== 'locked') throw Error('目前無法設定棄權。');
+    const fixture = state.tournament.fixtures.find(item => item.id === data.fixture);
+    if (!fixture) throw Error('找不到這場對戰。');
+    const team = text(data.team, 16);
+    if (!team) {
+      delete fixture.forfeit;
+    } else {
+      if (!fixture.teams.includes(team)) throw Error('請選擇本場對戰的其中一隊。');
+      fixture.forfeit = team;
+    }
     return state;
   }
   if (['score', 'disputeScore'].includes(data.action)) {
-    const fixture = state.tournament?.fixtures.find(item => item.id === data.fixture);
-    const index = typeof data.point === 'string' && /^[0-8]$/.test(data.point) ? Number(data.point) : -1;
+    let fixture;
+    let index = -1;
+    if (data.action === 'score' && actor.organizer && typeof data.pointId === 'string' && data.pointId.trim()) {
+      const pointId = data.pointId.trim();
+      const match = /^(\d+)-([1-9])$/.exec(pointId);
+      if (!match) throw Error('點次編號格式須為「場次-點次」，例如 10-1。');
+      const matchNumber = Number(match[1]);
+      fixture = state.tournament?.fixtures.find(item => item.matchNumber === matchNumber);
+      index = Number(match[2]) - 1;
+      if (!fixture || !fixture.points[index]) throw Error('找不到點次編號 ' + pointId + '。');
+    } else {
+      fixture = state.tournament?.fixtures.find(item => item.id === data.fixture);
+      index = typeof data.point === 'string' && /^[0-8]$/.test(data.point) ? Number(data.point) : -1;
+    }
     const point = fixture?.points[index];
     if (state.event?.phase !== 'locked' || !point || !fixture.teams.every(id => fixture.lineups[id])) {
       throw Error('雙方完成排點後才能登錄賽果。');
@@ -207,15 +252,35 @@ function mutate(state, actor, data, today) {
       }
       break;
     }
+    case 'setSchedule': {
+      const schedule = data.schedule;
+      if (!['roundRobin', 'manual'].includes(schedule)) {
+        throw Error('請選擇有效的首輪賽制（循環賽或淘汰賽／大會排定）。');
+      }
+      event.preferredSchedule = schedule;
+      if (schedule === 'manual') delete event.groups;
+      if (['points', 'matchPoints'].includes(data.scoringMode)) {
+        event.scoringMode = data.scoringMode;
+      }
+      break;
+    }
     case 'saveGroups':
       if (event.phase !== 'grouping') throw Error('請先截止報名，再設定預賽分組。');
       event.groups = validateGroups(event.teams.map(team => team.id), data.groups);
       break;
     case 'lock': {
-      const manual = data.schedule === 'manual';
+      const schedule = data.schedule ?? event.preferredSchedule;
+      if (!['roundRobin', 'manual'].includes(schedule)) {
+        throw Error('請先選擇首輪賽制（循環賽或淘汰賽／大會排定）。');
+      }
+      const manual = schedule === 'manual';
+      const scoringMode = ['points', 'matchPoints'].includes(data.scoringMode)
+        ? data.scoringMode : (event.scoringMode ?? 'points');
       state.tournament = registration.lockRegistration(event, data.acceptUnassigned === true, manual);
-      if (manual) event.preferredSchedule = 'manual';
-      else delete event.preferredSchedule;
+      event.preferredSchedule = schedule;
+      event.scoringMode = scoringMode;
+      state.tournament.scoringMode = scoringMode;
+      state.tournament.nextMatchNumber = 1;
       if (manual) {
         Object.assign(state.tournament.stages[0], { mode: 'manual', singleMatch: data.singleMatch !== false });
       } else {
@@ -225,7 +290,8 @@ function mutate(state, actor, data, today) {
           state.tournament.fixtures = roundRobinFixtures(title, deadline, teams,
             registration.matchPoints(event.matchFormat ?? 'single-double-single'), groups, 's1');
         }
-        state.tournament.stages = [{ id: 's1', name: '預賽', mode: 'roundRobin', groups }];
+        assignMatchNumbers(state.tournament, state.tournament.fixtures);
+        state.tournament.stages = [{ id: 's1', name: '預賽', mode: 'roundRobin', scoringMode, groups }];
       }
       break;
     }
@@ -276,9 +342,10 @@ function view(state, actor) {
   if (!state?.event) return result;
   const { title, signupDeadline, deadline, teamSize, matchFormat, phase, players, teams } = state.event;
   result.event = { title, signupDeadline, deadline, teamSize, matchFormat: matchFormat ?? 'single-double-single', phase,
-    ...(state.event.groups?.length > 1 && state.event.preferredSchedule !== 'manual' ?
+    scoringMode: state.event.scoringMode ?? state.tournament?.scoringMode ?? 'points',
+    ...(state.event.groups?.length > 1 && state.event.preferredSchedule === 'roundRobin' ?
       { groupCount: state.event.groups.length } : {}),
-    ...(state.event.preferredSchedule === 'manual' ? { preferredSchedule: 'manual' } : {}) };
+    ...(state.event.preferredSchedule ? { preferredSchedule: state.event.preferredSchedule } : {}) };
   const visiblePlayer = ({ id, name, grade }) => ({ id, name,
     ...(Number.isInteger(grade) && grade > 0 ? { grade } : {}) });
   const memberNumbers = new Map((state.members ?? []).map(member => [member.id, member.number]));
@@ -310,7 +377,7 @@ function view(state, actor) {
       }));
     }
   }
-  if (state.event.preferredSchedule !== 'manual' && registration.canEditTeamRoster(phase) && teams.length >= 2 &&
+  if (state.event.preferredSchedule === 'roundRobin' && registration.canEditTeamRoster(phase) && teams.length >= 2 &&
       teams.every(team => team.rosterComplete && team.playerIds.length >= teamSize) &&
       (actor.organizer || (result.team && result.team.captainId === player?.id))) {
     const names = new Map(teams.map(team => [team.id, team.name]));
@@ -324,9 +391,12 @@ function view(state, actor) {
     const stages = stagesOf(state.tournament);
     const groupsByStage = new Map(stages.map(stage => [stage.id, stage.groups]));
     const automaticStageIds = new Set(stages.filter(stage => stageMode(stage) === 'roundRobin').map(stage => stage.id));
+    result.hasMatchNumbers = Number.isInteger(state.tournament.nextMatchNumber);
     result.stages = stages.map(stage => {
       const fixtures = stageFixtures(state.tournament, stage);
-      return { ...stage, mode: stageMode(stage), matchCount: fixtures.length,
+      return { ...stage, mode: stageMode(stage), scoringMode: stageScoringMode(state.tournament, stage), matchCount: fixtures.length,
+        ...(actor.organizer && !state.archived && stage.id === 's1' && canChangeFirstStage(state.tournament)
+          ? { canCancelOrSwitch: true } : {}),
         ...(actor.organizer && limitsTeamToOneMatch(stage) ? { scheduledTeams: fixtures.flatMap(fixture => fixture.teams) } : {}),
         placements: placements(state.tournament, fixtures, true),
         rankings: stageRankings(state.tournament, stage) };
@@ -342,6 +412,8 @@ function view(state, actor) {
         (Number.isInteger(player.grade) && player.grade > 0 ? '（' + player.grade + ' 級）' : '')]));
       result.matchups = state.tournament.fixtures.map(fixture => ({
         id: fixture.id,
+        ...(Number.isInteger(fixture.matchNumber) ? { matchNumber: fixture.matchNumber } : {}),
+        ...(fixture.forfeit ? { forfeit: fixture.forfeit } : {}),
         stageId: fixture.stageId ?? 's1',
         canRemove: actor.organizer && !automaticStageIds.has(fixture.stageId ?? 's1') && canRemoveFixture(fixture),
         groupName: fixtureGroup(groupsByStage.get(fixture.stageId ?? 's1'), fixture),
@@ -356,6 +428,7 @@ function view(state, actor) {
             sides.every(side => side.length === point.format);
           const side = scoreSides(state.tournament, fixture, sides).findIndex(ids => ids.includes(player?.id));
           return {
+            ...(point.id ? { id: point.id } : {}),
             format: point.format,
             sides: actor.organizer || (actor.uid && ready) ? sides.map(ids => ids.map(id => playerNames.get(id))) : [[], []],
             result: point.result ? { score: point.result.score, status: point.result.status } : null,
@@ -372,7 +445,9 @@ function view(state, actor) {
     if (result.team?.captainId === player?.id && result.team) {
       const teamId = result.team.id;
       result.lineups = state.tournament.fixtures.filter(item => item.teams.includes(teamId)).map(item => ({
-        id: item.id, opponent: names.get(item.teams.find(id => id !== teamId)),
+        id: item.id,
+        ...(Number.isInteger(item.matchNumber) ? { matchNumber: item.matchNumber } : {}),
+        opponent: names.get(item.teams.find(id => id !== teamId)),
         stageId: item.stageId ?? 's1',
         formats: item.points.map(point => point.format), starters: item.lineups[teamId] ?? [],
         locked: item.teams.every(id => item.lineups[id])

@@ -1,6 +1,7 @@
 import catalog from '../../catalog.cjs';
 import demo from '../../seeded-demo.cjs';
 import invitational from '../../invitational-demo.cjs';
+import tainanInvitational from '../../tainan-invitational-demo.cjs';
 import { readSession, clearSession } from '../../firebase-auth.mjs';
 import { activeMember, openCatalog } from '../../firebase-store.mjs';
 import { clubAvailability } from '../../club-access.mjs';
@@ -39,7 +40,7 @@ export async function onRequestPost({ request, env }) {
       const today = day.format(new Date());
       const medal = data.action === 'finishSeededMedals';
       const simulate = medal || data.action === 'finishSeededSemifinals';
-      if ((['createSeededDemo', 'createInvitationalDemo', 'reverseInvitationalResults', 'alignInvitationalResults']
+      if ((['createSeededDemo', 'createInvitationalDemo', 'createTainanInvitationalDemo', 'reverseInvitationalResults', 'alignInvitationalResults']
         .includes(data.action) || simulate) &&
           (!template || !actor.organizer)) {
         return reply({ error: '此操作僅限模板站大會。' }, 403, cookie);
@@ -47,6 +48,7 @@ export async function onRequestPost({ request, env }) {
       let id = data.eventId;
       if (data.action === 'createSeededDemo') id = demo.createSeededDemo(state, actor, today);
       else if (data.action === 'createInvitationalDemo') id = invitational.createInvitationalDemo(state, actor, today);
+      else if (data.action === 'createTainanInvitationalDemo') id = tainanInvitational.createTainanInvitationalDemo(state, actor, today);
       else if (data.action === 'reverseInvitationalResults') id = invitational.reverseInvitationalResults(state, actor, id, today);
       else if (data.action === 'alignInvitationalResults') id = invitational.alignInvitationalResults(state, actor, id, today);
       else if (simulate) id = demo.finishSeededRound(state, actor, id, today, medal);
@@ -56,6 +58,7 @@ export async function onRequestPost({ request, env }) {
         if (!id) {
           result.canCreateSeededDemo = !demo.demoExists(state);
           result.canCreateInvitationalDemo = !invitational.exists(state);
+          result.canCreateTainanInvitationalDemo = !tainanInvitational.exists(state);
         }
         else {
           const entry = state.events.find(item => item.id === id);
