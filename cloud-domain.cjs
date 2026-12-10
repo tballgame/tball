@@ -392,6 +392,7 @@ function view(state, actor) {
     const groupsByStage = new Map(stages.map(stage => [stage.id, stage.groups]));
     const automaticStageIds = new Set(stages.filter(stage => stageMode(stage) === 'roundRobin').map(stage => stage.id));
     result.hasMatchNumbers = Number.isInteger(state.tournament.nextMatchNumber);
+    if (state.simulation) result.isSimulation = true;
     result.stages = stages.map(stage => {
       const fixtures = stageFixtures(state.tournament, stage);
       return { ...stage, mode: stageMode(stage), scoringMode: stageScoringMode(state.tournament, stage), matchCount: fixtures.length,
@@ -430,7 +431,7 @@ function view(state, actor) {
           return {
             ...(point.id ? { id: point.id } : {}),
             format: point.format,
-            sides: actor.organizer || (actor.uid && ready) ? sides.map(ids => ids.map(id => playerNames.get(id))) : [[], []],
+            sides: actor.organizer || ((actor.uid || state.simulation) && ready) ? sides.map(ids => ids.map(id => playerNames.get(id))) : [[], []],
             result: point.result ? { score: point.result.score, status: point.result.status } : null,
             ...(actor.organizer && point.result?.status === 'disputed' ? { dispute: {
               team: names.get(fixture.teams[1 - point.result.side]),

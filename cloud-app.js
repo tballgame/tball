@@ -1,4 +1,4 @@
-import { knockoutBoard } from './knockout-board.mjs?v=0.8.0';
+import { knockoutBoard } from './knockout-board.mjs?v=0.8.1';
 
 const screen = document.querySelector('#screen');
 const identity = document.querySelector('#identity');
@@ -103,7 +103,7 @@ function confirmRepeatedStarters(lineupForm) {
   );
 }
 
-function matchupResults(matches, organizer, publicBoard = false) {
+function matchupResults(matches, organizer, publicBoard = false, showPlayers = !publicBoard) {
   return matches.map(match => {
     const { wins, complete } = match.summary;
     const points = match.points.map((point, index) => {
@@ -126,7 +126,7 @@ function matchupResults(matches, organizer, publicBoard = false) {
         '<p role="alert"></p>') : '';
       return '<li' + ((organizer && disputed) || (!organizer && point.canScore) ? ' class="point-task workflow-pending"' : '') +
         '><strong>' + esc(pointLabel(point.format, index, point.id)) + '</strong>' +
-        (publicBoard ? '' : '<p>' + esc(matchupPlayers(match, point)) + '</p>') + '<p>' +
+        (!showPlayers ? '' : '<p>' + esc(matchupPlayers(match, point)) + '</p>') + '<p>' +
         (result ? '<strong>' + esc(result.score.join('：')) + '</strong> · ' : '') + esc(label) +
         (winner ? ' · <strong>' + esc(winner) + ' 勝出</strong>' : '') + '</p>' +
         (organizer && disputed ? '<p><strong>收到異議申請</strong>' +
@@ -264,8 +264,9 @@ function stageMatchups(view, organizer, publicBoard = false) {
       if (!groups.has(match.groupName)) groups.set(match.groupName, []);
       groups.get(match.groupName).push(match);
     }
+    const showPlayers = !publicBoard || Boolean(view.isSimulation);
     const body = Array.from(groups, ([name, items]) =>
-      (name ? '<h4>' + esc(name) + '</h4>' : '') + matchupResults(items, organizer, publicBoard)).join('');
+      (name ? '<h4>' + esc(name) + '</h4>' : '') + matchupResults(items, organizer, publicBoard, showPlayers)).join('');
     const latest = index === stages.length - 1;
     const complete = matches.filter(match => match.summary.complete).length;
     const pendingLineups = matches.filter(match => !match.summary.complete && !match.submitted.every(Boolean)).length;

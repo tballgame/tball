@@ -170,10 +170,11 @@ test('2026 Tainan Fucheng Invitational full simulation uses matchPoints, continu
   assert.equal(view.matchups[33].points[4].id, '34-5');
   assert.equal(view.stages[0].rankings[0].scoringMode, 'matchPoints');
   assert.deepEqual(view.stages[0].rankings[0].rows.map(r => [r.name, r.matchPoints, r.rank]), [
-    ['南瀛', 7, 1], ['府城桌協紅', 7, 2], ['光武桌協', 6, 3], ['麻豆桌協', 6, 4], ['捨我其誰', 4, 5]
+    ['南瀛桌球協會', 7, 1], ['府城桌球協會(紅隊)', 7, 2], ['光武桌球協會', 6, 3], ['麻豆桌球協會', 6, 4], ['捨我其誰', 4, 5]
   ]);
-  assert.deepEqual(view.placements.map(({ name, rank }) => [name, rank]), [['南瀛', 1], ['復華桌協', 2]]);
+  assert.deepEqual(view.matchups[0].points[0].sides, [['黃明達', '馮潤賓'], ['韋忠成', '宋一斌']]);
+  assert.deepEqual(view.placements.map(({ name, rank }) => [name, rank]), [['南瀛桌球協會', 1], ['復華桌球協會', 2]]);
   const boardHtml = knockoutBoard(view, String);
   assert.match(boardHtml, /第 34 場.*冠軍賽/);
-  assert.match(boardHtml, /冠軍 <strong>南瀛<\/strong>/);
+  assert.match(boardHtml, /冠軍 <strong>南瀛桌球協會<\/strong>/);
 });
