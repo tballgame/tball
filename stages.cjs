@@ -172,7 +172,7 @@ function updateStage(tournament, data, formats) {
     if (!['roundRobin', 'manual'].includes(mode)) throw Error('請選擇有效的排賽方式。');
     const scoringMode = mode === 'roundRobin' && ['points', 'matchPoints'].includes(data.scoringMode) ? data.scoringMode : undefined;
     tournament.stages = [...stages, { id: 's' + next, name, mode, groups: [teamIds],
-      ...(mode === 'manual' ? { singleMatch: data.singleMatch !== false } : {}),
+      ...(mode === 'manual' ? { singleMatch: data.singleMatch !== false, ...(data.stopOnMajority ? { stopOnMajority: true } : {}) } : {}),
       ...(scoringMode ? { scoringMode } : {}) }];
     return;
   }
@@ -216,6 +216,7 @@ function updateStage(tournament, data, formats) {
     }
     const fixture = assignMatchNumbers(tournament,
       roundRobinFixtures(tournament.title, tournament.deadline, tournament.teams, formats, [[home, away]], stage.id))[0];
+    if (stage.stopOnMajority) fixture.stopOnMajority = true;
     if (kind !== 'regular') fixture.kind = kind;
     tournament.fixtures.push(fixture);
   }

@@ -72,14 +72,20 @@ function fixtureResult(fixture) {
   if (fixture.forfeit && fixture.teams.includes(fixture.forfeit)) {
     const forfeitSide = fixture.teams.indexOf(fixture.forfeit);
     const wins = [0, 0];
-    wins[1 - forfeitSide] = fixture.points.length;
+    wins[1 - forfeitSide] = fixture.stopOnMajority ? Math.ceil(fixture.points.length / 2) : fixture.points.length;
     return { wins, complete: true, forfeit: fixture.forfeit };
   }
   const wins = [0, 0];
+  let disputed = false;
   for (const point of fixture.points) {
+    if (point.result?.status === 'disputed') disputed = true;
     if (point.result?.status === 'confirmed') wins[point.result.score[0] > point.result.score[1] ? 0 : 1]++;
   }
-  return { wins, complete: wins[0] + wins[1] === fixture.points.length };
+  const target = Math.ceil(fixture.points.length / 2);
+  const complete = !disputed && (fixture.stopOnMajority
+    ? (wins[0] >= target || wins[1] >= target)
+    : wins[0] + wins[1] === fixture.points.length);
+  return { wins, complete };
 }
 
 function standings(tournament, options = {}) {

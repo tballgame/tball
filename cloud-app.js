@@ -1,4 +1,4 @@
-import { knockoutBoard } from './knockout-board.mjs?v=0.8.1';
+import { knockoutBoard } from './knockout-board.mjs?v=0.8.2';
 
 const screen = document.querySelector('#screen');
 const identity = document.querySelector('#identity');
@@ -33,7 +33,7 @@ const checkboxes = (items, field) => items.map(item => '<label><input type="chec
 
 const matchupPlayers = (match, point) => match.teams.map((name, side) =>
   name + '（' + (point.sides[side].join('、') || '待排點') + '）').join(' ： ');
-const pointLabel = (format, index, pointId = '') => (pointId ? pointId + ' · ' : '') + '第 ' + (index + 1) + ' 點 ' + (format === 1 ? '單打' : '雙打');
+const pointLabel = (format, index, pointId = '', customLabel = '') => (pointId ? pointId + ' · ' : '') + '第 ' + (index + 1) + ' 點 ' + (customLabel || (format === 1 ? '單打' : '雙打'));
 
 function lineupForms(lineups, members, matchups) {
   const nextFixture = lineups?.find(fixture => !fixture.locked && !fixture.starters.length);
@@ -111,7 +111,7 @@ function matchupResults(matches, organizer, publicBoard = false, showPlayers = !
         '"><input type="hidden" name="point" value="' + index + '">';
       const result = point.result;
       const label = result ? ({ confirmed: '已計入勝點', disputed: '異議處理中，暫停計入勝點' })[result.status] :
-        match.submitted.every(Boolean) ? '待登錄' : '待排點';
+        point.skipped ? '已分勝負，免賽' : match.submitted.every(Boolean) ? '待登錄' : '待排點';
       const winner = result?.status === 'confirmed' ? match.teams[result.score[0] > result.score[1] ? 0 : 1] : null;
       const correcting = organizer && result?.status === 'confirmed';
       const disputed = result?.status === 'disputed';
@@ -125,7 +125,7 @@ function matchupResults(matches, organizer, publicBoard = false, showPlayers = !
         nextAction(actionLabel, !correcting) +
         '<p role="alert"></p>') : '';
       return '<li' + ((organizer && disputed) || (!organizer && point.canScore) ? ' class="point-task workflow-pending"' : '') +
-        '><strong>' + esc(pointLabel(point.format, index, point.id)) + '</strong>' +
+        '><strong>' + esc(pointLabel(point.format, index, point.id, point.label)) + '</strong>' +
         (!showPlayers ? '' : '<p>' + esc(matchupPlayers(match, point)) + '</p>') + '<p>' +
         (result ? '<strong>' + esc(result.score.join('：')) + '</strong> · ' : '') + esc(label) +
         (winner ? ' · <strong>' + esc(winner) + ' 勝出</strong>' : '') + '</p>' +
@@ -137,7 +137,7 @@ function matchupResults(matches, organizer, publicBoard = false, showPlayers = !
     }).join('');
     const pendingTeams = match.teams.filter((_, index) => !match.submitted[index]);
     const disputes = match.points.filter(point => point.result?.status === 'disputed').length;
-    const missingScores = match.points.filter(point => !point.result).length;
+    const missingScores = match.points.filter(point => !point.result && !point.skipped).length;
     const matchNo = Number.isInteger(match.matchNumber) ? '第 ' + match.matchNumber + ' 場 · ' : '';
     const title = esc(matchNo + (match.kind === 'final' ? '冠軍戰 · ' : match.kind === 'third' ? '季軍戰 · ' : '') +
       match.teams.join(' vs '));
@@ -323,7 +323,8 @@ function scheduleFields(name, selected = '', scoringMode = 'points') {
     '<fieldset data-schedule-help="manual"' + (isManual ? '' : ' hidden disabled') +
     '><legend>手動配對設定</legend><p>由大會逐場配對，可安排淘汰賽、種子輪空、冠軍賽、季軍賽或加賽。</p>' +
     '<label><input type="checkbox" name="singleMatch" checked> 本輪每隊最多一場</label>' +
-    '<p>勾選時，已排賽的隊伍會從下拉清單移除。取消勾選可讓同一隊在本階段對上不同隊伍。</p></fieldset>';
+    '<p>勾選時，已排賽的隊伍會從下拉清單移除。取消勾選可讓同一隊在本階段對上不同隊伍。</p>' +
+    '<label><input type="checkbox" name="stopOnMajority" checked> 先勝過半點數即結束（例如 5 點先贏 3 點即勝出）</label></fieldset>';
 }
 
 function stageToolbar(view) {
@@ -550,7 +551,9 @@ function organizerFlow(view, announcement, captain, message) {
           (view.canReverseInvitationalResults ? form('reverseInvitationalResults',
             '<button>反轉模擬賽前四名</button><p role="alert"></p>') : '') +
           (view.canAlignInvitationalResults ? form('alignInvitationalResults',
-            '<button>調整全程模擬強弱與比分</button><p role="alert"></p>') : '') + stageMatchups(view, true) :
+            '<button>調整全程模擬強弱與比分</button><p role="alert"></p>') : '') +
+          (view.canRefreshTainanInvitationalDemo ? form('refreshTainanInvitationalDemo',
+            '<button class="next-action"><span>更新</span>淘汰賽改為 5 戰 3 勝（先贏 3 點即結束）</button><p role="alert"></p>') : '') + stageMatchups(view, true) :
         scheduleChooser +
         (event.phase === 'grouping' && event.preferredSchedule === 'roundRobin' && teams.length >= 2 ? '<details><summary>設定預賽分組</summary>' +
           groupEditor('saveGroups', teams, view.groups) + '</details>' : '') +
@@ -1055,7 +1058,10 @@ screen.addEventListener('submit', event => {
     action === 'enrollMembers' ? { members: fields.getAll('members') } :
       action === 'lineup' ? { starters: fields.getAll('starter') } : {};
   if (action === 'createStage') selection.teams = fields.getAll('teams');
-  if (action === 'createStage' || action === 'lock' || action === 'switchFirstStageMode') selection.singleMatch = fields.has('singleMatch');
+  if (action === 'createStage' || action === 'lock' || action === 'switchFirstStageMode') {
+    selection.singleMatch = fields.has('singleMatch');
+    selection.stopOnMajority = fields.has('stopOnMajority');
+  }
   if (action === 'createMedalStage') selection.pairs = JSON.parse(fields.get('pairs'));
   if (action === 'saveGroups' || action === 'generateStage') {
     selection.groups = Array.from({ length: Number(event.target.querySelector('[data-group-count]').value) }, () => []);

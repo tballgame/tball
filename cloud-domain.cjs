@@ -183,6 +183,9 @@ function mutate(state, actor, data, today) {
     const authorized = scoreSides(state.tournament, fixture, sides);
     const player = state.event.players.find(item => item.uid === actor.uid || item.memberId === actor.uid);
     if (data.action === 'score') {
+      if (fixture.stopOnMajority && fixtureResult(fixture).complete && !point.result) {
+        throw Error('本場已分出勝負，無須再登錄其餘點次。');
+      }
       const score = [data.home, data.away].map(value => typeof value === 'string' && /^[0-3]$/.test(value) ? Number(value) : NaN);
       if (actor.organizer) {
         validateScore(score);
@@ -282,7 +285,8 @@ function mutate(state, actor, data, today) {
       state.tournament.scoringMode = scoringMode;
       state.tournament.nextMatchNumber = 1;
       if (manual) {
-        Object.assign(state.tournament.stages[0], { mode: 'manual', singleMatch: data.singleMatch !== false });
+        Object.assign(state.tournament.stages[0], { mode: 'manual', singleMatch: data.singleMatch !== false,
+          ...(data.stopOnMajority ? { stopOnMajority: true } : {}) });
       } else {
         const { title, deadline, teams } = state.tournament;
         const groups = event.groups ? validateGroups(teams.map(team => team.id), event.groups) : [teams.map(team => team.id)];
@@ -411,10 +415,13 @@ function view(state, actor) {
     {
       const playerNames = new Map(players.map(player => [player.id, player.name +
         (Number.isInteger(player.grade) && player.grade > 0 ? '（' + player.grade + ' 級）' : '')]));
-      result.matchups = state.tournament.fixtures.map(fixture => ({
+      result.matchups = state.tournament.fixtures.map(fixture => {
+        const summary = fixtureResult(fixture);
+        return {
         id: fixture.id,
         ...(Number.isInteger(fixture.matchNumber) ? { matchNumber: fixture.matchNumber } : {}),
         ...(fixture.forfeit ? { forfeit: fixture.forfeit } : {}),
+        ...(fixture.stopOnMajority ? { stopOnMajority: true } : {}),
         stageId: fixture.stageId ?? 's1',
         canRemove: actor.organizer && !automaticStageIds.has(fixture.stageId ?? 's1') && canRemoveFixture(fixture),
         groupName: fixtureGroup(groupsByStage.get(fixture.stageId ?? 's1'), fixture),
@@ -422,14 +429,17 @@ function view(state, actor) {
         teamIds: fixture.teams,
         teams: fixture.teams.map(id => names.get(id)),
         submitted: fixture.teams.map(id => Boolean(fixture.lineups[id])),
-        summary: fixtureResult(fixture),
+        summary,
         points: fixture.points.map((point, index) => {
           const sides = pointSides(fixture, index);
           const ready = fixture.teams.every(id => fixture.lineups[id]) &&
             sides.every(side => side.length === point.format);
           const side = scoreSides(state.tournament, fixture, sides).findIndex(ids => ids.includes(player?.id));
+          const skipped = Boolean(fixture.stopOnMajority && summary.complete && !point.result);
           return {
             ...(point.id ? { id: point.id } : {}),
+            ...(state.event.pointLabels?.[index] ? { label: state.event.pointLabels[index] } : {}),
+            ...(skipped ? { skipped: true } : {}),
             format: point.format,
             sides: actor.organizer || ((actor.uid || state.simulation) && ready) ? sides.map(ids => ids.map(id => playerNames.get(id))) : [[], []],
             result: point.result ? { score: point.result.score, status: point.result.status } : null,
@@ -437,11 +447,11 @@ function view(state, actor) {
               team: names.get(fixture.teams[1 - point.result.side]),
               player: playerNames.get(point.result.disputedBy)
             } } : {}),
-            canScore: ready && (actor.organizer || (side >= 0 && !point.result)),
+            canScore: ready && !skipped && (actor.organizer || (side >= 0 && !point.result)),
             canDispute: Boolean(actor.uid) && ready && canDisputeScore(point.result, side)
           };
         })
-      }));
+      }; });
     }
     if (result.team?.captainId === player?.id && result.team) {
       const teamId = result.team.id;
